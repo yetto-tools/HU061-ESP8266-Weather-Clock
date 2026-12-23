@@ -66,6 +66,14 @@ python -m platformio run -d firmware -e ota -t upload
 
 La página y el OTA usan HTTP sin cifrar: úsalos solo en tu red local.
 
+## Manual del kit
+
+Hojas del manual original del fabricante: componentes, esquema eléctrico y montaje. Pertenecen a sus autores y no están cubiertas por la licencia MIT de este repositorio.
+
+![Manual HU-061: componentes y esquema](docs/manual-hoja1.webp)
+
+![Manual HU-061: pasos de montaje](docs/manual-hoja2.webp)
+
 ## Licencia
 
 [MIT](LICENSE)
