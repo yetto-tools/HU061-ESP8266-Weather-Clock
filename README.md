@@ -63,3 +63,7 @@ python -m platformio run -d firmware -e ota -t upload
 ```
 
 La página y el OTA usan HTTP sin cifrar: úsalos solo en tu red local.
+
+## Licencia
+
+[MIT](LICENSE)
