@@ -11,3 +11,6 @@
 !firmware/platformio.ini
 !firmware/src/
 !firmware/src/*
+!docs/pantallas.png
+!tools/
+!tools/vista_previa.py

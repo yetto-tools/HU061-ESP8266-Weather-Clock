@@ -13,9 +13,19 @@ Usa [Open-Meteo](https://open-meteo.com) para el clima y NTP para la hora. No ne
 
 ## Pantallas
 
-1. **Reloj:** día, hora, fecha y resumen del clima.
-2. **Clima actual:** temperatura, sensación, humedad y viento.
-3. **Pronóstico de 3 días:** máxima, mínima, lluvia e índice UV.
+![Vista previa simulada de las pantallas](docs/pantallas.png)
+
+1. **Reloj:** fecha, día, hora y temperatura.
+2. **Ahora y mañana:** icono, temperatura, sensación, humedad, estado y viento, más el pronóstico de mañana.
+3. **Pronóstico de 3 días:** icono, mínima y máxima.
+
+La barra inferior indica la vista actual y la ciudad. Las vistas avanzan solas cada 5 segundos y el botón permite adelantarlas.
+
+La imagen es una simulación hecha en el PC con datos de ejemplo. Para generarla de nuevo, después de compilar una vez:
+
+```powershell
+python tools/vista_previa.py
+```
 
 ## Primera configuración
 
@@ -98,11 +108,13 @@ La página y el OTA usan HTTP sin cifrar: úsalos solo en tu red local.
 |---|---|
 | `firmware/src/main.cpp` | Todo el programa |
 | `firmware/platformio.ini` | Entornos `esp01_1m` (cable) y `ota` (Wi-Fi) |
-| `docs/` | Diagrama de conexión y hojas del manual |
+| `firmware/src/meteocons.h` | Iconos del clima |
+| `tools/vista_previa.py` | Simulador de las pantallas |
+| `docs/` | Diagrama de conexión, vista previa y hojas del manual |
 
 ## Estado
 
-El firmware compila y se ha grabado en un ESP-01. Falta comprobar en el reloj el botón, el ahorro de energía, la página web y el OTA.
+Una versión anterior se grabó en un ESP-01. El diseño actual de las pantallas compila, pero todavía no se ha grabado. Falta comprobar en el reloj las pantallas nuevas, el botón, el ahorro de energía, la página web y el OTA.
 
 ## Manual del kit
 
@@ -111,6 +123,12 @@ Hojas del manual original del fabricante: componentes, esquema eléctrico y mont
 ![Manual HU-061: componentes y esquema](docs/manual-hoja1.webp)
 
 ![Manual HU-061: pasos de montaje](docs/manual-hoja2.webp)
+
+## Créditos
+
+- El diseño de las pantallas se basa en [kyuucr/hu061-openmeteo-fw](https://github.com/kyuucr/hu061-openmeteo-fw) (MIT, Copyright (c) 2026 CR).
+- Los iconos Meteocons vienen de [ThingPulse esp8266-weather-station](https://github.com/ThingPulse/esp8266-weather-station) (MIT, Copyright (c) 2015 Daniel Eichhorn). Su licencia está en `firmware/src/meteocons.h`.
+- Los datos del clima son de [Open-Meteo](https://open-meteo.com).
 
 ## Licencia
 

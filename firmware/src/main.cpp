@@ -16,6 +16,8 @@
 #include <Wire.h>
 #include <time.h>
 
+#include "meteocons.h"
+
 struct Config {
   uint32_t magic;
   char city[48];
@@ -38,11 +40,12 @@ bool haveOffset = false;
 unsigned long nextWeather = 0, lastDraw = 0;
 ESP8266WebServer server(80);
 struct Day { float max, min, rain, uv; int code; };
-struct { bool ok; float temp, feels, wind; int hum, code, dir; Day day[3]; } weather;
+struct { bool ok; float temp, feels, wind; int hum, code, dir; bool night; Day day[3]; } weather;
 SSD1306Wire oled(0x3C, 0, 2);  // SDA = IO0, SCL = IO2 (esquema HU-061)
 bool radioOn = true, screenOn = true;
 uint8_t page = 0;
-unsigned long screenUntil, webUntil, radioSince;
+unsigned long screenUntil, webUntil, radioSince, pageSince;
+const unsigned long PAGE_MS = 5000;  // las vistas avanzan solas
 
 void message(const String &a, const String &b = "", const String &c = "") {
   oled.clear();
@@ -132,7 +135,7 @@ bool updateWeather() {
   String url = "http://api.open-meteo.com/v1/forecast?latitude=" + String(lat, 4) +
                "&longitude=" + String(lon, 4) +
                "&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,"
-               "wind_speed_10m,wind_direction_10m"
+               "wind_speed_10m,wind_direction_10m,is_day"
                "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,uv_index_max"
                "&forecast_days=3&timezone=auto";
   JsonDocument doc;
@@ -147,6 +150,7 @@ bool updateWeather() {
   weather.code = c["weather_code"];
   weather.wind = c["wind_speed_10m"];
   weather.dir = c["wind_direction_10m"];
+  weather.night = c["is_day"] == 0;
   for (int i = 0; i < 3; i++)
     weather.day[i] = {d["temperature_2m_max"][i], d["temperature_2m_min"][i], d["precipitation_sum"][i],
                       d["uv_index_max"][i], d["weather_code"][i]};
@@ -173,16 +177,52 @@ const char *describe(int code) {
   if (code <= 67) return "Lluvia";
   if (code <= 77) return "Nieve";
   if (code <= 82) return "Chubascos";
-  if (code <= 86) return "Chubascos de nieve";
+  if (code <= 86) return "Nevadas";
   return "Tormenta";
 }
 
-const char *const DAYS[] = {"Domingo", "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"};
-const char *const MONTHS[] = {"enero", "febrero", "marzo", "abril", "mayo", "junio",
-                              "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"};
+const char *const DAYS[] = {"dom", "lun", "mar", "mié", "jue", "vie", "sáb"};
 const char *const WINDS[] = {"N", "NE", "E", "SE", "S", "SO", "O", "NO"};
 
-// Vistas: 0 reloj, 1 clima actual, 2 pronóstico de 3 días.
+// Diseño de pantallas inspirado en kyuucr/hu061-openmeteo-fw (MIT, Copyright (c) 2026 CR).
+
+// Carácter de la fuente Meteocons para cada código WMO.
+const char *weatherIcon(int code, bool day) {
+  if (code == 0) return day ? "B" : "C";
+  if (code == 1) return day ? "H" : "4";
+  if (code == 2) return day ? "N" : "5";
+  if (code == 3) return "Y";
+  if (code <= 48) return "M";
+  if (code <= 57) return day ? "Q" : "7";
+  if (code <= 67 || (code >= 80 && code <= 82)) return day ? "R" : "8";
+  if (code <= 86) return day ? "W" : "#";
+  return day ? "P" : "6";
+}
+
+// Barra inferior: dato izquierdo, puntos de página y ciudad.
+void footer(const String &left) {
+  String place = cfg.city;
+  place.replace("Ciudad de ", "");
+  oled.setFont(ArialMT_Plain_10);
+  while (place.length() && oled.getStringWidth(place) > 53) {
+    int k = place.length() - 1;  // quita un carácter entero (UTF-8)
+    while (k > 0 && (place[k] & 0xC0) == 0x80) k--;
+    place.remove(k);
+  }
+  oled.drawHorizontalLine(0, 52, 128);
+  oled.setTextAlignment(TEXT_ALIGN_LEFT);
+  oled.drawString(1, 54, left);
+  oled.setTextAlignment(TEXT_ALIGN_RIGHT);
+  oled.drawString(127, 54, place);
+  for (int i = 0; i < 3; i++) {
+    if (i == page) oled.fillRect(58 + i * 5, 59, 3, 3);
+    else oled.setPixel(59 + i * 5, 60);
+  }
+}
+
+String range(const Day &d) { return String(d.min, 0) + "|" + String(d.max, 0); }
+
+// Vistas: 0 reloj, 1 ahora y mañana, 2 pronóstico de 3 días.
 void drawScreen() {
   time_t now = time(nullptr);
   if (!haveOffset || now <= 1700000000) {
@@ -194,40 +234,48 @@ void drawScreen() {
   char hm[6], full[9], date[32];
   strftime(hm, sizeof(hm), "%H:%M", &t);
   strftime(full, sizeof(full), "%H:%M:%S", &t);
-  snprintf(date, sizeof(date), "%d de %s %d", t.tm_mday, MONTHS[t.tm_mon], t.tm_year + 1900);
+  snprintf(date, sizeof(date), "%02d/%02d/%04d  %s", t.tm_mday, t.tm_mon + 1, t.tm_year + 1900, DAYS[t.tm_wday]);
 
   oled.clear();
   oled.setTextAlignment(TEXT_ALIGN_CENTER);
   if (page == 0 || !weather.ok) {
-    oled.setFont(ArialMT_Plain_10);
-    oled.drawString(64, 0, DAYS[t.tm_wday]);
+    oled.setFont(ArialMT_Plain_16);
+    oled.drawString(64, 5, date);
     oled.setFont(ArialMT_Plain_24);
-    oled.drawString(64, 14, full);
-    oled.setFont(ArialMT_Plain_10);
-    oled.drawString(64, 40, date);
-    oled.drawString(64, 52, weather.ok ? String(weather.temp, 0) + " °C  " + describe(weather.code) : String());
+    oled.drawString(64, 22, full);
+    footer(weather.ok ? String(weather.temp, 0) + "°C" : String());
   } else if (page == 1) {
-    oled.setFont(ArialMT_Plain_10);
-    oled.drawString(64, 0, describe(weather.code));
+    oled.setFont(Meteocons_Plain_36);
+    oled.drawString(18, 0, weatherIcon(weather.code, !weather.night));
+    oled.setTextAlignment(TEXT_ALIGN_LEFT);
     oled.setFont(ArialMT_Plain_24);
-    oled.drawString(64, 12, String(weather.temp, 1) + " °C");
+    oled.drawString(38, 0, String(weather.temp, 0) + "°C");
     oled.setFont(ArialMT_Plain_10);
-    oled.drawString(64, 38, "Sensación " + String(weather.feels, 0) + " °C  Hum. " + weather.hum + "%");
-    oled.drawString(64, 51, "Viento " + String(WINDS[((weather.dir + 22) / 45) % 8]) + " " +
-                                 String(weather.wind, 0) + " km/h  " + hm);
+    oled.drawString(38, 26, String(weather.feels, 0) + "° | " + weather.hum + "%");
+    String line = String(describe(weather.code)) + " | " + String(weather.wind, 0) + "km/h";
+    if (oled.getStringWidth(line) > 91) line = describe(weather.code);
+    oled.drawString(0, 38, line);
+    oled.drawVerticalLine(93, 2, 46);
+    oled.setTextAlignment(TEXT_ALIGN_CENTER);
+    oled.drawString(111, 0, DAYS[(t.tm_wday + 1) % 7]);
+    oled.setFont(Meteocons_Plain_21);
+    oled.drawString(111, 12, weatherIcon(weather.day[1].code, true));
+    oled.setFont(ArialMT_Plain_10);
+    oled.drawString(111, 36, range(weather.day[1]));
+    footer(hm);
   } else {
-    oled.setFont(ArialMT_Plain_10);
     for (int i = 0; i < 3; i++) {
-      const Day &d = weather.day[i];
-      int x = 21 + i * 43;
-      String name = i == 0 ? String("Hoy") : String(DAYS[(t.tm_wday + i) % 7]).substring(0, 3);
-      if (name == "Sá") name = "Sáb";  // la á ocupa dos bytes
-      oled.drawString(x, 0, name);
-      oled.drawString(x, 13, String(d.max, 0) + "°");
-      oled.drawString(x, 26, String(d.min, 0) + "°");
-      oled.drawString(x, 39, String(d.rain, 0) + " mm");
-      oled.drawString(x, 52, "UV " + String(d.uv, 0));
+      int x = 20 + i * 44;
+      time_t day = now + i * 86400;
+      char label[6];
+      strftime(label, sizeof(label), "%d/%m", gmtime(&day));
+      oled.setFont(ArialMT_Plain_10);
+      oled.drawString(x, 0, label);
+      oled.drawString(x, 34, range(weather.day[i]));
+      oled.setFont(Meteocons_Plain_21);
+      oled.drawString(x, 12, weatherIcon(weather.day[i].code, true));
     }
+    footer(hm);
   }
   oled.display();
 }
@@ -338,6 +386,7 @@ void radio(bool on) {
 void wakeScreen() {
   if (!screenOn) oled.displayOn();
   screenOn = true;
+  pageSince = millis();
   screenUntil = millis() + SCREEN_MS;
   lastDraw = 0;
 }
@@ -396,6 +445,7 @@ void setup() {
   radioSince = millis();
   webUntil = millis() + WEB_MS;
   screenUntil = millis() + SCREEN_MS;
+  pageSince = millis();
 }
 
 void loop() {
@@ -426,6 +476,10 @@ void loop() {
   if (screenOn && (long)(millis() - screenUntil) >= 0) {
     oled.displayOff();
     screenOn = false;
+  }
+  if (screenOn && millis() - pageSince >= PAGE_MS) {
+    pageSince = millis();
+    page = (page + 1) % 3;
   }
   if (screenOn && millis() - lastDraw >= 500) {
     lastDraw = millis();
