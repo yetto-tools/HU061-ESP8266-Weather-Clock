@@ -11,6 +11,24 @@ Usa [Open-Meteo](https://open-meteo.com) para el clima y NTP para la hora. No ne
 - Página web en `http://relojclima.local` y actualización por Wi-Fi (OTA). Usuario `admin`; la clave se elige en el portal.
 - Ahorro de energía: la pantalla se apaga al minuto y el Wi-Fi solo se enciende para consultar el clima, cada 30 minutos.
 
+## Pantallas
+
+1. **Reloj:** día, hora, fecha y resumen del clima.
+2. **Clima actual:** temperatura, sensación, humedad y viento.
+3. **Pronóstico de 3 días:** máxima, mínima, lluvia e índice UV.
+
+## Primera configuración
+
+1. Enciende el reloj. La primera vez muestra **Modo configuración**.
+2. Conéctate a la red `RelojClima` y abre `http://192.168.4.1`.
+3. Elige tu red Wi-Fi (de 2,4 GHz) y escribe su clave.
+4. Define una **clave de administración** de al menos 8 caracteres.
+5. Revisa ciudad y país (por defecto `Ciudad de Guatemala`, `GT`) y guarda.
+
+El portal se cierra y el reloj se reinicia si pasan 5 minutos sin terminar. La zona horaria se ajusta sola según la ciudad.
+
+Desde la página web puedes cambiar la ciudad o borrar el Wi-Fi y los ajustes.
+
 ## Botón
 
 | Acción | Resultado |
@@ -40,7 +58,7 @@ Con un adaptador USB-serie **de 3,3 V** (nunca 5 V):
 | TXD | RX |
 | RXD | TX |
 
-Además, une `IO0` con `GND` antes de alimentar el módulo.
+Además, une `IO0` con `GND` antes de alimentar el módulo. Ese puente es solo para grabar: quítalo al terminar, o el reloj no arrancará.
 
 Conviene guardar antes una copia del firmware original (cambia `COM7` por tu puerto):
 
@@ -55,6 +73,14 @@ Después desconecta y vuelve a conectar el adaptador, y graba:
 python -m platformio run -d firmware -e esp01_1m -t upload --upload-port COM7
 ```
 
+Para volver al firmware original, con el módulo otra vez en modo de programación:
+
+```powershell
+python -m esptool --port COM7 write-flash 0 original.bin
+```
+
+La copia puede contener la clave de tu Wi-Fi: no la compartas.
+
 ## Actualización por Wi-Fi
 
 Mantén el botón para encender el Wi-Fi y ejecuta:
@@ -65,6 +91,18 @@ python -m platformio run -d firmware -e ota -t upload
 ```
 
 La página y el OTA usan HTTP sin cifrar: úsalos solo en tu red local.
+
+## Estructura
+
+| Ruta | Contenido |
+|---|---|
+| `firmware/src/main.cpp` | Todo el programa |
+| `firmware/platformio.ini` | Entornos `esp01_1m` (cable) y `ota` (Wi-Fi) |
+| `docs/` | Diagrama de conexión y hojas del manual |
+
+## Estado
+
+El firmware compila y se ha grabado en un ESP-01. Falta comprobar en el reloj el botón, el ahorro de energía, la página web y el OTA.
 
 ## Manual del kit
 
