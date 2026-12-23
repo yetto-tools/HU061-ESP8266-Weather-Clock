@@ -3,6 +3,8 @@
 !.gitignore
 !README.md
 !LICENSE
+!docs/
+!docs/conexion-programacion.svg
 !firmware/
 !firmware/platformio.ini
 !firmware/src/

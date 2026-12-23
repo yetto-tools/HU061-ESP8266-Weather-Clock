@@ -31,6 +31,8 @@ Usa [Open-Meteo](https://open-meteo.com) para el clima y NTP para la hora. No ne
 
 Con un adaptador USB-serie **de 3,3 V** (nunca 5 V):
 
+![Conexión del adaptador USB-serie al ESP-01](docs/conexion-programacion.svg)
+
 | Adaptador | ESP-01 |
 |---|---|
 | 3V3 | 3V3 y EN |
