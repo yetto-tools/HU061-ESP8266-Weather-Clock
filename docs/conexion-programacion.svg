@@ -130,7 +130,7 @@
 <path d="M524 398 H604 Q620 398 620 414 V549 Q620 565 636 565 H904 Q920 565 920 549 V477" fill="none" stroke="#ffffff" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
 <path d="M524 398 H604 Q620 398 620 414 V549 Q620 565 636 565 H904 Q920 565 920 549 V477" fill="none" stroke="#0b0b0b" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
 <path d="M620 398 V391 Q620 377 636 377 H906 Q920 377 920 388 V397" fill="none" stroke="#ffffff" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M620 398 V391 Q620 377 636 377 H906 Q920 377 920 388 V397" fill="none" stroke="#0b0b0b" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M620 398 V391 Q620 377 636 377 H906 Q920 377 920 388 V397" fill="none" stroke="#e08600" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
 <circle cx="640" cy="360" r="8" fill="#cf2e2e"/>
 <circle cx="620" cy="398" r="8" fill="#0b0b0b"/>
 <circle cx="524" cy="360" r="10" fill="#cf2e2e" stroke="#9aa3ab" stroke-width="2"/>
@@ -140,8 +140,8 @@
 <circle cx="882" cy="357" r="10" fill="#cf2e2e" stroke="#9aa3ab" stroke-width="2"/>
 <circle cx="882" cy="437" r="10" fill="#cf2e2e" stroke="#9aa3ab" stroke-width="2"/>
 <circle cx="920" cy="357" r="10" fill="#23a455" stroke="#9aa3ab" stroke-width="2"/>
-<circle cx="920" cy="397" r="10" fill="#0b0b0b" stroke="#9aa3ab" stroke-width="2"/>
+<circle cx="920" cy="397" r="10" fill="#e08600" stroke="#9aa3ab" stroke-width="2"/>
 <circle cx="882" cy="477" r="10" fill="#1a77c2" stroke="#9aa3ab" stroke-width="2"/>
 <circle cx="920" cy="477" r="10" fill="#0b0b0b" stroke="#9aa3ab" stroke-width="2"/>
-<text x="770" y="609" font-size="18" fill="#0b0b0b" text-anchor="middle">IO0 a GND: modo de programación  ·  Nunca 5 V</text>
+<text x="770" y="609" font-size="18" fill="#0b0b0b" text-anchor="middle">Naranja: puente de IO0 a GND, solo para grabar (quítalo después)  ·  Nunca 5 V</text>
 </svg>
