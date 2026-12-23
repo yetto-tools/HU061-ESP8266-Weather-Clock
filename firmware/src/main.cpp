@@ -1,0 +1,435 @@
+// Reloj del clima (es-GT) para ESP-01 con OLED I2C: Wi-Fi + NTP + Open-Meteo, sin cuentas ni claves.
+// Página en http://relojclima.local y actualización por Wi-Fi (OTA). Usuario: admin.
+// Botón (KEY1, GPIO3/RX a GND): pulsación corta = encender pantalla / cambiar vista;
+// larga = Wi-Fi y página web 5 minutos; presionado al encender = portal de configuración.
+// El Wi-Fi solo se enciende para consultar el clima, para que el chip caliente menos.
+#include <Arduino.h>
+#include <ArduinoJson.h>
+#include <ArduinoOTA.h>
+#include <EEPROM.h>
+#include <ESP8266HTTPClient.h>
+#include <ESP8266WebServer.h>
+#include <ESP8266WiFi.h>
+#include <ESP8266mDNS.h>
+#include <SSD1306Wire.h>
+#include <WiFiManager.h>
+#include <Wire.h>
+#include <time.h>
+
+struct Config {
+  uint32_t magic;
+  char city[48];
+  char country[3];  // código ISO de 2 letras, opcional
+  char pass[33];    // protege los cambios desde la web y el OTA
+};
+const uint32_t MAGIC = 0x434C4B32;
+const unsigned long WEATHER_OK_MS = 30UL * 60 * 1000;
+const unsigned long WEATHER_RETRY_MS = 5UL * 60 * 1000;
+const unsigned long SCREEN_MS = 60UL * 1000;
+const unsigned long WEB_MS = 5UL * 60 * 1000;
+const unsigned long CONNECT_MS = 30UL * 1000;
+const uint8_t BUTTON = 3;
+
+Config cfg;
+float lat, lon;
+bool located = false;
+long utcOffset = 0;  // segundos; Open-Meteo lo da según la ciudad, con horario de verano
+bool haveOffset = false;
+unsigned long nextWeather = 0, lastDraw = 0;
+ESP8266WebServer server(80);
+struct Day { float max, min, rain, uv; int code; };
+struct { bool ok; float temp, feels, wind; int hum, code, dir; Day day[3]; } weather;
+SSD1306Wire oled(0x3C, 0, 2);  // SDA = IO0, SCL = IO2 (esquema HU-061)
+bool radioOn = true, screenOn = true;
+uint8_t page = 0;
+unsigned long screenUntil, webUntil, radioSince;
+
+void message(const String &a, const String &b = "", const String &c = "") {
+  oled.clear();
+  oled.setTextAlignment(TEXT_ALIGN_CENTER);
+  oled.setFont(ArialMT_Plain_10);
+  oled.drawString(64, 10, a);
+  oled.drawString(64, 26, b);
+  oled.drawString(64, 42, c);
+  oled.display();
+}
+
+void saveConfig() {
+  EEPROM.put(0, cfg);
+  EEPROM.commit();
+}
+
+void setupWiFi(bool portal) {
+  WiFiManager wm;
+  WiFiManagerParameter city("city", "Ciudad", cfg.city, sizeof(cfg.city) - 1);
+  WiFiManagerParameter country("country", "País (2 letras, opcional)", cfg.country, 2);
+  WiFiManagerParameter pass("pass", "Clave de administración (mínimo 8)", "", sizeof(cfg.pass) - 1, "type='password'");
+  wm.addParameter(&pass);
+  wm.addParameter(&city);
+  wm.addParameter(&country);
+  wm.setTitle("Reloj del clima");
+  wm.setConfigPortalTimeout(300);
+  wm.setBreakAfterConfig(true);
+  wm.setAPCallback([](WiFiManager *) { message("Modo configuración", "Red: RelojClima", "IP: 192.168.4.1"); });
+  message("Conectando...");
+
+  // Sin ciudad o clave guardadas se abre el portal aunque el Wi-Fi ya esté memorizado.
+  if (!portal && cfg.city[0] && cfg.pass[0]) wm.autoConnect("RelojClima");
+  else wm.startConfigPortal("RelojClima");
+
+  if (city.getValue()[0]) {
+    strlcpy(cfg.city, city.getValue(), sizeof(cfg.city));
+    strlcpy(cfg.country, country.getValue(), sizeof(cfg.country));
+    if (strlen(pass.getValue()) >= 8) strlcpy(cfg.pass, pass.getValue(), sizeof(cfg.pass));
+    saveConfig();
+  }
+  if (WiFi.status() != WL_CONNECTED || !cfg.city[0] || !cfg.pass[0]) ESP.restart();
+}
+
+String urlEncode(const char *s) {
+  String out;
+  for (; *s; s++) {
+    if (isalnum((unsigned char)*s)) out += *s;
+    else {
+      char hex[4];
+      snprintf(hex, sizeof(hex), "%%%02X", (unsigned char)*s);
+      out += hex;
+    }
+  }
+  return out;
+}
+
+bool getJson(const String &url, JsonDocument &doc) {
+  WiFiClient client;
+  HTTPClient http;
+  http.useHTTP10(true);  // evita respuestas troceadas al leer el stream
+  if (!http.begin(client, url)) return false;
+  int code = http.GET();
+  bool ok = code == HTTP_CODE_OK && !deserializeJson(doc, http.getStream());
+  if (!ok) Serial.printf("Error HTTP/JSON (%d)\n", code);
+  http.end();
+  return ok;
+}
+
+bool locateCity() {
+  String url = "http://geocoding-api.open-meteo.com/v1/search?count=1&language=es&name=" + urlEncode(cfg.city);
+  if (cfg.country[0]) url += "&countryCode=" + urlEncode(cfg.country);
+  JsonDocument doc;
+  if (!getJson(url, doc)) return false;
+  JsonObject r = doc["results"][0];
+  if (r.isNull()) {
+    Serial.println("Ciudad no encontrada. Cámbiala en la página web.");
+    return false;
+  }
+  lat = r["latitude"];
+  lon = r["longitude"];
+  Serial.printf("Ubicación: %s, %s\n", r["name"] | "?", r["country"] | "?");
+  return true;
+}
+
+bool updateWeather() {
+  if (!located && !(located = locateCity())) return false;
+  String url = "http://api.open-meteo.com/v1/forecast?latitude=" + String(lat, 4) +
+               "&longitude=" + String(lon, 4) +
+               "&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,"
+               "wind_speed_10m,wind_direction_10m"
+               "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,uv_index_max"
+               "&forecast_days=3&timezone=auto";
+  JsonDocument doc;
+  if (!getJson(url, doc) || doc["current"].isNull()) return false;
+  utcOffset = doc["utc_offset_seconds"];
+  haveOffset = true;
+  JsonObject c = doc["current"], d = doc["daily"];
+  weather.ok = true;
+  weather.temp = c["temperature_2m"];
+  weather.feels = c["apparent_temperature"];
+  weather.hum = c["relative_humidity_2m"];
+  weather.code = c["weather_code"];
+  weather.wind = c["wind_speed_10m"];
+  weather.dir = c["wind_direction_10m"];
+  for (int i = 0; i < 3; i++)
+    weather.day[i] = {d["temperature_2m_max"][i], d["temperature_2m_min"][i], d["precipitation_sum"][i],
+                      d["uv_index_max"][i], d["weather_code"][i]};
+  Serial.printf("Clima: %.1f °C, humedad %d %%, código %d\n", weather.temp, weather.hum, weather.code);
+  return true;
+}
+
+// Hora local como texto; vacío mientras no haya NTP y zona horaria.
+String localTime() {
+  time_t now = time(nullptr);
+  if (!haveOffset || now <= 1700000000) return "";
+  now += utcOffset;
+  char buf[24];
+  strftime(buf, sizeof(buf), "%d/%m/%Y %H:%M:%S", gmtime(&now));
+  return buf;
+}
+
+// Códigos WMO que devuelve Open-Meteo.
+const char *describe(int code) {
+  if (code == 0) return "Despejado";
+  if (code <= 3) return "Nublado";
+  if (code <= 48) return "Niebla";
+  if (code <= 57) return "Llovizna";
+  if (code <= 67) return "Lluvia";
+  if (code <= 77) return "Nieve";
+  if (code <= 82) return "Chubascos";
+  if (code <= 86) return "Chubascos de nieve";
+  return "Tormenta";
+}
+
+const char *const DAYS[] = {"Domingo", "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"};
+const char *const MONTHS[] = {"enero", "febrero", "marzo", "abril", "mayo", "junio",
+                              "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"};
+const char *const WINDS[] = {"N", "NE", "E", "SE", "S", "SO", "O", "NO"};
+
+// Vistas: 0 reloj, 1 clima actual, 2 pronóstico de 3 días.
+void drawScreen() {
+  time_t now = time(nullptr);
+  if (!haveOffset || now <= 1700000000) {
+    message("Actualizando el clima...");
+    return;
+  }
+  now += utcOffset;
+  struct tm t = *gmtime(&now);
+  char hm[6], full[9], date[32];
+  strftime(hm, sizeof(hm), "%H:%M", &t);
+  strftime(full, sizeof(full), "%H:%M:%S", &t);
+  snprintf(date, sizeof(date), "%d de %s %d", t.tm_mday, MONTHS[t.tm_mon], t.tm_year + 1900);
+
+  oled.clear();
+  oled.setTextAlignment(TEXT_ALIGN_CENTER);
+  if (page == 0 || !weather.ok) {
+    oled.setFont(ArialMT_Plain_10);
+    oled.drawString(64, 0, DAYS[t.tm_wday]);
+    oled.setFont(ArialMT_Plain_24);
+    oled.drawString(64, 14, full);
+    oled.setFont(ArialMT_Plain_10);
+    oled.drawString(64, 40, date);
+    oled.drawString(64, 52, weather.ok ? String(weather.temp, 0) + " °C  " + describe(weather.code) : String());
+  } else if (page == 1) {
+    oled.setFont(ArialMT_Plain_10);
+    oled.drawString(64, 0, describe(weather.code));
+    oled.setFont(ArialMT_Plain_24);
+    oled.drawString(64, 12, String(weather.temp, 1) + " °C");
+    oled.setFont(ArialMT_Plain_10);
+    oled.drawString(64, 38, "Sensación " + String(weather.feels, 0) + " °C  Hum. " + weather.hum + "%");
+    oled.drawString(64, 51, "Viento " + String(WINDS[((weather.dir + 22) / 45) % 8]) + " " +
+                                 String(weather.wind, 0) + " km/h  " + hm);
+  } else {
+    oled.setFont(ArialMT_Plain_10);
+    for (int i = 0; i < 3; i++) {
+      const Day &d = weather.day[i];
+      int x = 21 + i * 43;
+      String name = i == 0 ? String("Hoy") : String(DAYS[(t.tm_wday + i) % 7]).substring(0, 3);
+      if (name == "Sá") name = "Sáb";  // la á ocupa dos bytes
+      oled.drawString(x, 0, name);
+      oled.drawString(x, 13, String(d.max, 0) + "°");
+      oled.drawString(x, 26, String(d.min, 0) + "°");
+      oled.drawString(x, 39, String(d.rain, 0) + " mm");
+      oled.drawString(x, 52, "UV " + String(d.uv, 0));
+    }
+  }
+  oled.display();
+}
+
+String htmlEscape(const char *s) {
+  String out = s;
+  out.replace("&", "&amp;");
+  out.replace("<", "&lt;");
+  out.replace("\'", "&#39;");
+  out.replace("\"", "&quot;");
+  return out;
+}
+
+void handleRoot() {
+  webUntil = millis() + WEB_MS;
+  String now = localTime();
+  String p = F("<!DOCTYPE html><html lang='es'><meta charset='utf-8'>"
+               "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+               "<title>Reloj del clima</title>"
+               "<style>body{font-family:sans-serif;max-width:22em;margin:auto;padding:1em;text-align:center}"
+               "b{font-size:3em}input,button{font-size:1em;padding:.4em;margin:.2em}</style>");
+  p += "<h2>" + htmlEscape(cfg.city) + "</h2><p>" + (now.length() ? now : String("Sincronizando hora...")) + "</p>";
+  if (weather.ok) {
+    p += "<b>" + String(weather.temp, 1) + " &deg;C</b><p>" + describe(weather.code) + "</p><p>Humedad " +
+         weather.hum + " %<br>Sensaci&oacute;n " + String(weather.feels, 0) + " &deg;C</p>";
+    p += F("<table style='width:100%'><tr><th>D&iacute;a</th><th>M&aacute;x / M&iacute;n</th><th>Lluvia</th></tr>");
+    const char *names[] = {"Hoy", "Ma&ntilde;ana", "Pasado"};
+    for (int i = 0; i < 3; i++)
+      p += String("<tr><td>") + names[i] + "</td><td>" + String(weather.day[i].max, 0) + " / " +
+           String(weather.day[i].min, 0) + " &deg;C</td><td>" + String(weather.day[i].rain, 1) + " mm</td></tr>";
+    p += F("</table>");
+  } else p += F("<p>Sin datos del clima todav&iacute;a</p>");
+  p += F("<p><a href='/'>Actualizar</a></p><hr>"
+         "<form method='post' action='/ciudad'><input name='city' placeholder='Ciudad' maxlength='47' required>"
+         "<input name='country' placeholder='Pa&iacute;s (2 letras)' maxlength='2'><button>Cambiar ciudad</button></form>"
+         "<form method='post' action='/borrar'><button>Borrar Wi-Fi y ajustes</button></form>"
+         "<p><small>Datos: <a href='https://open-meteo.com'>Open-Meteo.com</a></small></p>");
+  server.send(200, "text/html", p);
+}
+
+bool authorized() {
+  if (server.authenticate("admin", cfg.pass)) return true;
+  server.requestAuthentication();
+  return false;
+}
+
+void factoryReset() {
+  cfg = Config{MAGIC, "Ciudad de Guatemala", "GT", ""};
+  saveConfig();
+  WiFiManager().resetSettings();
+  ESP.restart();
+}
+
+void setupServices() {
+  server.on("/", HTTP_GET, handleRoot);
+  server.on("/ciudad", HTTP_POST, []() {
+    if (!authorized()) return;
+    String city = server.arg("city");
+    city.trim();
+    if (city.length()) {
+      strlcpy(cfg.city, city.c_str(), sizeof(cfg.city));
+      strlcpy(cfg.country, server.arg("country").c_str(), sizeof(cfg.country));
+      saveConfig();
+      located = false;
+      weather.ok = false;
+      nextWeather = millis();
+    }
+    server.sendHeader("Location", "/");
+    server.send(303);
+  });
+  server.on("/borrar", HTTP_POST, []() {
+    if (!authorized()) return;
+    server.send(200, "text/plain; charset=utf-8", "Borrado. Conecta a la red RelojClima.");
+    delay(500);
+    factoryReset();
+  });
+  server.begin();
+
+  ArduinoOTA.setHostname("relojclima");
+  ArduinoOTA.setPassword(cfg.pass);
+  ArduinoOTA.onStart([]() {
+    oled.displayOn();
+    message("Actualizando...", "No desconectar");
+  });
+  ArduinoOTA.begin();  // también anuncia relojclima.local
+  MDNS.addService("http", "tcp", 80);
+  Serial.print("Página: http://relojclima.local o http://");
+  Serial.println(WiFi.localIP());
+}
+
+void radio(bool on) {
+  if (on == radioOn) return;
+  radioOn = on;
+  if (on) {
+    WiFi.forceSleepWake();
+    delay(1);
+    WiFi.mode(WIFI_STA);
+    WiFi.setOutputPower(14);
+    WiFi.begin();  // usa la red guardada
+    radioSince = millis();
+  } else {
+    WiFi.mode(WIFI_OFF);
+    WiFi.forceSleepBegin();
+    delay(1);
+  }
+}
+
+void wakeScreen() {
+  if (!screenOn) oled.displayOn();
+  screenOn = true;
+  screenUntil = millis() + SCREEN_MS;
+  lastDraw = 0;
+}
+
+void openWeb() {
+  radio(true);
+  webUntil = millis() + WEB_MS;
+  wakeScreen();
+  unsigned long start = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - start < CONNECT_MS) delay(100);
+  message("Página web (5 min)", WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() : String("Sin conexión"),
+          "relojclima.local");
+  delay(4000);
+}
+
+void handleButton() {
+  static unsigned long pressed = 0;
+  static bool handled = false;
+  if (digitalRead(BUTTON) == LOW) {
+    if (!pressed) pressed = millis();
+    else if (!handled && millis() - pressed > 1500) {
+      handled = true;
+      openWeb();
+    }
+  } else if (pressed) {
+    if (!handled && millis() - pressed > 30) {
+      if (screenOn) page = (page + 1) % 3;
+      else page = 0;
+      wakeScreen();
+    }
+    pressed = 0;
+    handled = false;
+  }
+}
+
+void setup() {
+  Serial.begin(115200, SERIAL_8N1, SERIAL_TX_ONLY);  // RX queda libre para el botón
+  Serial.println();
+  pinMode(BUTTON, INPUT_PULLUP);
+  oled.init();
+  // Menos calor: potencia Wi-Fi reducida (máximo 20.5 dBm) y radio en reposo entre balizas.
+  WiFi.setOutputPower(14);
+  WiFi.setSleepMode(WIFI_MODEM_SLEEP);
+  message("Reloj del clima", "Mantén el botón", "para configurar");
+  delay(2000);
+  bool portal = digitalRead(BUTTON) == LOW;
+  EEPROM.begin(sizeof(Config));
+  EEPROM.get(0, cfg);
+  if (cfg.magic != MAGIC) cfg = Config{MAGIC, "Ciudad de Guatemala", "GT", ""};
+  cfg.city[sizeof(cfg.city) - 1] = 0;
+  cfg.country[sizeof(cfg.country) - 1] = 0;
+  cfg.pass[sizeof(cfg.pass) - 1] = 0;
+  setupWiFi(portal);
+  setupServices();
+  configTime(0, 0, "pool.ntp.org", "time.google.com");
+  radioSince = millis();
+  webUntil = millis() + WEB_MS;
+  screenUntil = millis() + SCREEN_MS;
+}
+
+void loop() {
+  handleButton();
+
+  bool due = (long)(millis() - nextWeather) >= 0;
+  if (due && !radioOn) radio(true);
+  if (radioOn) {
+    static bool wasConnected = true;
+    bool connected = WiFi.status() == WL_CONNECTED;
+    if (connected && !wasConnected) configTime(0, 0, "pool.ntp.org", "time.google.com");  // resincroniza la hora
+    wasConnected = connected;
+    ArduinoOTA.handle();
+    server.handleClient();
+    MDNS.update();
+    if (due && connected) {
+      bool ok = updateWeather();
+      nextWeather = millis() + (ok ? WEATHER_OK_MS : WEATHER_RETRY_MS);
+    } else if (due && millis() - radioSince > CONNECT_MS) {
+      nextWeather = millis() + WEATHER_RETRY_MS;
+    }
+    if ((long)(millis() - webUntil) >= 0 && (long)(millis() - nextWeather) < 0) {
+      radio(false);
+      wasConnected = false;
+    }
+  }
+
+  if (screenOn && (long)(millis() - screenUntil) >= 0) {
+    oled.displayOff();
+    screenOn = false;
+  }
+  if (screenOn && millis() - lastDraw >= 500) {
+    lastDraw = millis();
+    drawScreen();
+  }
+  delay(50);  // deja descansar la CPU y permite el reposo de la radio
+}

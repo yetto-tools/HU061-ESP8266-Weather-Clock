@@ -1,0 +1,8 @@
+# Solo se publica lo que está en esta lista.
+*
+!.gitignore
+!README.md
+!firmware/
+!firmware/platformio.ini
+!firmware/src/
+!firmware/src/*
