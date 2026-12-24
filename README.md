@@ -10,6 +10,7 @@ Usa [Open-Meteo](https://open-meteo.com) para el clima y NTP para la hora. No ne
 - Portal de configuración (red `RelojClima`, `http://192.168.4.1`).
 - Página web en `http://relojclima.local` y actualización por Wi-Fi (OTA). Usuario `admin`; la clave se elige en el portal.
 - Con la pantalla apagada, el LED del ESP-01S destella cada 3 segundos para indicar que sigue encendido.
+- Barra animada mientras se conecta o consulta el clima, y barra con porcentaje durante la actualización OTA.
 - Ahorro de energía: la pantalla se apaga al minuto y el Wi-Fi solo se enciende para consultar el clima, cada 30 minutos.
 
 ## Pantallas
@@ -115,7 +116,7 @@ La página y el OTA usan HTTP sin cifrar: úsalos solo en tu red local.
 
 ## Estado
 
-El firmware actual está grabado en el reloj y el destello del LED funciona. Falta confirmar el ahorro de energía, la página web y el OTA.
+El firmware actual está en el reloj; el destello del LED y la actualización por OTA funcionan. Falta confirmar el ahorro de energía y la página web.
 
 ## Manual del kit
 

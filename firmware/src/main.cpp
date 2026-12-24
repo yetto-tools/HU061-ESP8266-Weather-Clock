@@ -57,6 +57,19 @@ void message(const String &a, const String &b = "", const String &c = "") {
   oled.display();
 }
 
+// Texto con un bloque que va y viene: la espera no tiene un porcentaje conocido.
+void loading(const String &text) {
+  int x = millis() / 15 % 152;
+  if (x > 76) x = 152 - x;
+  oled.clear();
+  oled.setTextAlignment(TEXT_ALIGN_CENTER);
+  oled.setFont(ArialMT_Plain_10);
+  oled.drawString(64, 18, text);
+  oled.drawRect(14, 38, 100, 8);
+  oled.fillRect(16 + x, 40, 20, 4);
+  oled.display();
+}
+
 void saveConfig() {
   EEPROM.put(0, cfg);
   EEPROM.commit();
@@ -74,7 +87,18 @@ void setupWiFi(bool portal) {
   wm.setConfigPortalTimeout(300);
   wm.setBreakAfterConfig(true);
   wm.setAPCallback([](WiFiManager *) { message("Modo configuración", "Red: RelojClima", "IP: 192.168.4.1"); });
-  message("Conectando...");
+  loading("Conectando...");
+
+  // Se conecta aquí primero para animar la barra: autoConnect bloquea y no deja dibujar.
+  if (!portal && cfg.city[0] && cfg.pass[0] && WiFi.SSID().length()) {
+    WiFi.mode(WIFI_STA);
+    WiFi.begin();
+    unsigned long start = millis();
+    while (WiFi.status() != WL_CONNECTED && millis() - start < CONNECT_MS) {
+      loading("Conectando...");
+      delay(50);
+    }
+  }
 
   // Sin ciudad o clave guardadas se abre el portal aunque el Wi-Fi ya esté memorizado.
   if (!portal && cfg.city[0] && cfg.pass[0]) wm.autoConnect("RelojClima");
@@ -226,7 +250,7 @@ String range(const Day &d) { return String(d.min, 0) + "|" + String(d.max, 0); }
 void drawScreen() {
   time_t now = time(nullptr);
   if (!haveOffset || now <= 1700000000) {
-    message("Actualizando el clima...");
+    loading("Actualizando el clima...");
     return;
   }
   now += utcOffset;
@@ -360,6 +384,19 @@ void setupServices() {
     oled.displayOn();
     message("Actualizando...", "No desconectar");
   });
+  ArduinoOTA.onProgress([](unsigned int done, unsigned int total) {
+    static int last = -1;
+    int percent = done / (total / 100);
+    if (percent == last) return;  // redibujar solo al cambiar, para no frenar la descarga
+    last = percent;
+    oled.clear();
+    oled.setTextAlignment(TEXT_ALIGN_CENTER);
+    oled.setFont(ArialMT_Plain_10);
+    oled.drawString(64, 10, "Actualizando... " + String(percent) + "%");
+    oled.drawProgressBar(14, 30, 100, 8, percent > 100 ? 100 : percent);
+    oled.drawString(64, 46, "No desconectar");
+    oled.display();
+  });
   ArduinoOTA.begin();  // también anuncia relojclima.local
   MDNS.addService("http", "tcp", 80);
   Serial.print("Página: http://relojclima.local o http://");
@@ -396,7 +433,10 @@ void openWeb() {
   webUntil = millis() + WEB_MS;
   wakeScreen();
   unsigned long start = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - start < CONNECT_MS) delay(100);
+  while (WiFi.status() != WL_CONNECTED && millis() - start < CONNECT_MS) {
+    loading("Conectando...");
+    delay(50);
+  }
   message("Página web (5 min)", WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() : String("Sin conexión"),
           "relojclima.local");
   delay(4000);
@@ -495,7 +535,7 @@ void loop() {
     pageSince = millis();
     page = (page + 1) % 3;
   }
-  if (screenOn && millis() - lastDraw >= 500) {
+  if (screenOn && millis() - lastDraw >= (haveOffset ? 500UL : 100UL)) {
     lastDraw = millis();
     drawScreen();
   }
