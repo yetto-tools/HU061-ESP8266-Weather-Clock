@@ -402,6 +402,19 @@ void openWeb() {
   delay(4000);
 }
 
+// Destello cada 3 s con la pantalla apagada: indica que el reloj sigue encendido.
+// El LED azul del ESP-01S está en IO2 (activo en bajo), que también es SCL. Con SDA en alto
+// la OLED ignora el pulso, y el pin vuelve a INPUT_PULLUP, como lo deja Wire.
+void heartbeat() {
+  static unsigned long last = 0;
+  if (screenOn || millis() - last < 3000) return;
+  last = millis();
+  digitalWrite(2, LOW);
+  pinMode(2, OUTPUT);
+  delay(30);
+  pinMode(2, INPUT_PULLUP);
+}
+
 void handleButton() {
   static unsigned long pressed = 0;
   static bool handled = false;
@@ -450,6 +463,7 @@ void setup() {
 
 void loop() {
   handleButton();
+  heartbeat();
 
   bool due = (long)(millis() - nextWeather) >= 0;
   if (due && !radioOn) radio(true);
